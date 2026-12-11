@@ -81,6 +81,35 @@ interface PageData {
 
 type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
 
+// Unsaved edits are kept in localStorage while editing, so a crashed or
+// closed tab doesn't lose them
+interface Draft {
+  title: string;
+  content: string;
+  // updated_at of the page the edit started from, for conflict detection
+  baseUpdatedAt: string | null;
+  savedAt: string;
+}
+
+const draftKey = (pageId: string) => `myinfrawiki:draft:${pageId}`;
+
+function readDraft(pageId: string): Draft | null {
+  try {
+    const raw = localStorage.getItem(draftKey(pageId));
+    return raw ? (JSON.parse(raw) as Draft) : null;
+  } catch {
+    return null;
+  }
+}
+
+function removeDraft(pageId: string) {
+  try {
+    localStorage.removeItem(draftKey(pageId));
+  } catch {
+    // storage unavailable
+  }
+}
+
 interface BacklinkPage {
   id: string;
   title: string;
@@ -370,6 +399,7 @@ export default function Editor({
   const [backlinks, setBacklinks] = useState<BacklinkPage[]>([]);
   const [updatedAt, setUpdatedAt] = useState<string | null>(null);
   const [conflictDetected, setConflictDetected] = useState(false);
+  const [draft, setDraft] = useState<Draft | null>(null);
 
   const titleRef = useRef(title);
   const updatedAtRef = useRef<string | null>(null);
@@ -515,6 +545,67 @@ export default function Editor({
     },
   });
 
+  // Save a draft shortly after each change while editing
+  const draftTimerRef = useRef<number | undefined>(undefined);
+  const scheduleDraftSave = useCallback(() => {
+    if (!editor) return;
+    window.clearTimeout(draftTimerRef.current);
+    draftTimerRef.current = window.setTimeout(() => {
+      if (!isDirtyRef.current) return;
+      const value: Draft = {
+        title: titleRef.current,
+        content: editor.getHTML(),
+        baseUpdatedAt: updatedAtRef.current,
+        savedAt: new Date().toISOString(),
+      };
+      try {
+        localStorage.setItem(draftKey(pageId), JSON.stringify(value));
+      } catch {
+        // storage full or unavailable: drafts are best-effort
+      }
+    }, 1000);
+  }, [editor, pageId]);
+
+  const clearDraft = useCallback(() => {
+    window.clearTimeout(draftTimerRef.current);
+    removeDraft(pageId);
+  }, [pageId]);
+
+  useEffect(() => {
+    if (!editor) return;
+    const onUpdate = () => {
+      if (editor.isEditable) scheduleDraftSave();
+    };
+    editor.on('update', onUpdate);
+    return () => {
+      editor.off('update', onUpdate);
+    };
+  }, [editor, scheduleDraftSave]);
+
+  useEffect(() => () => window.clearTimeout(draftTimerRef.current), []);
+
+  // The browser tab shows the page title; when printing, the title alone is
+  // used, as browsers take it as the default PDF file name
+  useEffect(() => {
+    document.title = title ? `${title} – MyInfraWiki` : 'MyInfraWiki';
+  }, [title]);
+
+  useEffect(() => {
+    const before = () => {
+      document.title = titleRef.current || 'Untitled';
+    };
+    const after = () => {
+      document.title = titleRef.current ? `${titleRef.current} – MyInfraWiki` : 'MyInfraWiki';
+    };
+    window.addEventListener('beforeprint', before);
+    window.addEventListener('afterprint', after);
+    return () => {
+      window.removeEventListener('beforeprint', before);
+      window.removeEventListener('afterprint', after);
+      document.title = 'MyInfraWiki';
+    };
+  }, []);
+
   // Keep pageTree storage up to date
   useEffect(() => {
     if (!editor) return;
@@ -549,6 +640,13 @@ export default function Editor({
         setWordCount(editor?.storage.characterCount?.words() ?? 0);
         setLoading(false);
         setDirty(false);
+
+        const saved = readDraft(pageId);
+        if (saved && (saved.title !== res.data.title || saved.content !== (res.data.content || ''))) {
+          setDraft(saved);
+        } else if (saved) {
+          removeDraft(pageId);
+        }
       })
       .catch((err) => {
         if (!cancelled) {
@@ -596,6 +694,8 @@ export default function Editor({
       updatedAtRef.current = serverUpdatedAt;
       setSaveStatus('saved');
       setDirty(false);
+      clearDraft();
+      setDraft(null);
       onSaved();
       setTimeout(() => setSaveStatus('idle'), 2000);
       return 'success';
@@ -609,7 +709,7 @@ export default function Editor({
       setSaveStatus('error');
       return 'error';
     }
-  }, [editor, pageId, onSaved, setDirty]);
+  }, [editor, pageId, onSaved, setDirty, clearDraft]);
 
   const handleSave = useCallback(async () => {
     const currentTitle = titleRef.current.trim();
@@ -624,11 +724,50 @@ export default function Editor({
     }
   }, [save]);
 
-  const handleEdit = useCallback(() => {
+  // Start editing from the latest version of the page: it may have been
+  // changed elsewhere since it was opened here
+  const handleEdit = useCallback(async () => {
+    if (!editor) return;
+    try {
+      const res = await axios.get<PageData>(`/api/pages/${pageId}`);
+      if (res.data.updated_at !== updatedAtRef.current) {
+        setTitle(res.data.title);
+        titleRef.current = res.data.title;
+        setUpdatedAt(res.data.updated_at);
+        updatedAtRef.current = res.data.updated_at;
+        editor.commands.setContent(res.data.content || '');
+        setWordCount(editor.storage.characterCount?.words() ?? 0);
+      }
+    } catch {
+      // Edit what is loaded; a changed page is still caught as a conflict on save
+    }
     originalTitleRef.current = titleRef.current;
-    originalContentRef.current = editor?.getHTML() ?? '';
+    originalContentRef.current = editor.getHTML();
     setIsEditing(true);
-  }, [editor]);
+  }, [editor, pageId]);
+
+  const restoreDraft = () => {
+    if (!draft || !editor) return;
+    if (!isEditing) {
+      originalTitleRef.current = titleRef.current;
+      originalContentRef.current = editor.getHTML();
+    }
+    setTitle(draft.title);
+    titleRef.current = draft.title;
+    editor.commands.setContent(draft.content);
+    setWordCount(editor.storage.characterCount?.words() ?? 0);
+    // Saving checks against the version the draft was based on, so changes
+    // made elsewhere in the meantime show up as a conflict
+    if (draft.baseUpdatedAt) updatedAtRef.current = draft.baseUpdatedAt;
+    setDraft(null);
+    setDirty(true);
+    setIsEditing(true);
+  };
+
+  const discardDraft = () => {
+    clearDraft();
+    setDraft(null);
+  };
 
   const handleCancel = () => {
     if (isDirtyRef.current) {
@@ -638,13 +777,17 @@ export default function Editor({
     setTitle(originalTitleRef.current);
     setTitleError('');
     editor?.commands.setContent(originalContentRef.current);
+    // Back to the version on the server, as it was when editing started
+    updatedAtRef.current = updatedAt;
     setDirty(false);
+    clearDraft();
     setIsEditing(false);
   };
 
   const handleTitleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setTitle(e.target.value);
     setDirty(true);
+    scheduleDraftSave();
     if (e.target.value.trim()) {
       setTitleError('');
     }
@@ -718,62 +861,11 @@ export default function Editor({
     [editor]
   );
 
-  const handlePdf = useCallback(async () => {
-    const content = document.querySelector('.editor-content-area');
-    if (!content) return;
-
-    // Cover the page so the user doesn't see the theme switch
-    const overlay = document.createElement('div');
-    const root = document.documentElement;
-    const prevTheme = root.getAttribute('data-theme');
-    overlay.style.cssText = `position:fixed;inset:0;z-index:99999;background:${prevTheme === 'dark' ? '#1a1a1e' : '#ffffff'};`;
-    document.body.appendChild(overlay);
-
-    const wrapper = document.createElement('div');
-    try {
-      const html2pdf = ((await import('html2pdf.js')) as any).default; // eslint-disable-line @typescript-eslint/no-explicit-any
-
-      // Wait for overlay to actually paint before switching theme
-      await new Promise(r => requestAnimationFrame(r));
-
-      // Switch to light mode so html2canvas captures light computed styles
-      root.setAttribute('data-theme', 'light');
-
-      // Wait for light styles to be applied
-      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-
-      wrapper.style.cssText = 'font-family:sans-serif;color:#000;padding:0;';
-
-      const titleEl = document.createElement('h1');
-      titleEl.textContent = titleRef.current || 'Untitled';
-      titleEl.style.cssText = 'font-size:24pt;margin:0 0 16px 0;padding-bottom:8px;border-bottom:1px solid #ccc;';
-      wrapper.appendChild(titleEl);
-
-      const contentClone = content.cloneNode(true) as HTMLElement;
-      contentClone.querySelectorAll('.page-updated-at, .backlinks-section').forEach(el => el.remove());
-      wrapper.appendChild(contentClone);
-
-      document.body.appendChild(wrapper);
-
-      await html2pdf()
-        .set({
-          margin: 15,
-          filename: `${titleRef.current || 'page'}.pdf`,
-          image: { type: 'jpeg', quality: 0.98 },
-          html2canvas: { scale: 2, useCORS: true, logging: false },
-          jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
-        })
-        .from(wrapper)
-        .save();
-    } catch (err) {
-      showError('PDF export failed', err);
-    } finally {
-      // Always restore the theme and unblock the UI, even when export fails
-      wrapper.remove();
-      if (prevTheme) root.setAttribute('data-theme', prevTheme);
-      else root.removeAttribute('data-theme');
-      overlay.remove();
-    }
+  // PDF export uses the browser's print dialog ("Save as PDF"): a real PDF
+  // with selectable text. The print stylesheet in globals.css takes care of
+  // layout and the light theme.
+  const handlePdf = useCallback(() => {
+    window.print();
   }, []);
 
   // Cmd+S / Ctrl+S to save — Cmd+E / Ctrl+E to edit
@@ -900,6 +992,20 @@ export default function Editor({
         tabIndex={-1}
       />
 
+      {draft && (
+        <div className="conflict-banner">
+          <span>
+            Unsaved changes from{' '}
+            {new Date(draft.savedAt).toLocaleString(undefined, {
+              day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit',
+            })}{' '}
+            were found for this page.
+          </span>
+          <button onClick={restoreDraft}>Restore</button>
+          <button onClick={discardDraft}>Discard</button>
+        </div>
+      )}
+
       {conflictDetected && (
         <div className="conflict-banner">
           <span>This page was modified elsewhere since you started editing.</span>
@@ -923,6 +1029,7 @@ export default function Editor({
                 editor?.commands.setContent(res.data.content || '');
                 setWordCount(editor?.storage.characterCount?.words() ?? 0);
                 setDirty(false);
+                clearDraft();
                 setIsEditing(false);
                 setLoading(false);
               }).catch((err) => {

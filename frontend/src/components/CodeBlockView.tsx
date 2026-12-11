@@ -3,25 +3,54 @@ import { NodeViewContent, NodeViewWrapper, ReactNodeViewRenderer } from '@tiptap
 import { CodeBlockLowlight } from '@tiptap/extension-code-block-lowlight';
 import { createLowlight, all } from 'lowlight';
 import { Check, Copy } from 'lucide-react';
-import mermaid from 'mermaid';
 
 const lowlight = createLowlight(all);
 
 // ─── Mermaid diagram renderer ─────────────────────────────────────────────────
 
-function getMermaidTheme(): 'dark' | 'default' {
+type MermaidTheme = 'dark' | 'default';
+type Mermaid = typeof import('mermaid').default;
+
+function getMermaidTheme(): MermaidTheme {
   return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'default';
 }
 
-// Initialize once globally. 'strict' sanitizes the generated SVG, which is
-// injected into the page via dangerouslySetInnerHTML below.
-mermaid.initialize({ startOnLoad: false, theme: getMermaidTheme(), securityLevel: 'strict' });
+// Mermaid is large, so it is only loaded once a page contains a diagram
+let mermaidPromise: Promise<Mermaid> | null = null;
+function loadMermaid(): Promise<Mermaid> {
+  mermaidPromise ??= import('mermaid').then((m) => m.default);
+  return mermaidPromise;
+}
 
 let renderCounter = 0;
+let renderQueue: Promise<unknown> = Promise.resolve();
+
+// Render one diagram to SVG. Mermaid's theme is global configuration, so
+// renders are queued: concurrent diagrams must not pick up each other's theme.
+// 'strict' sanitizes the generated SVG, which is injected into the page via
+// dangerouslySetInnerHTML below.
+function renderMermaid(code: string, theme: MermaidTheme): Promise<string> {
+  const run = async () => {
+    const mermaid = await loadMermaid();
+    const id = `mermaid-${++renderCounter}`;
+    mermaid.initialize({ startOnLoad: false, theme, securityLevel: 'strict' });
+    try {
+      return (await mermaid.render(id, code)).svg;
+    } finally {
+      // Mermaid can leave scratch/error elements in the DOM
+      document.getElementById(id)?.remove();
+      document.getElementById(`d${id}`)?.remove();
+    }
+  };
+  const result = renderQueue.then(run, run);
+  renderQueue = result.catch(() => undefined);
+  return result;
+}
 
 function MermaidDiagram({ code }: { code: string }) {
-  const idRef = useRef(`mermaid-${++renderCounter}`);
   const [svg, setSvg] = useState('');
+  // In dark mode a light-theme copy is rendered as well, shown only in print
+  const [printSvg, setPrintSvg] = useState('');
   const [error, setError] = useState('');
   const [theme, setTheme] = useState(getMermaidTheme);
 
@@ -32,29 +61,19 @@ function MermaidDiagram({ code }: { code: string }) {
   }, []);
 
   useEffect(() => {
-    if (!code.trim()) return;
+    const source = code.trim();
+    if (!source) return;
     let cancelled = false;
-    setSvg('');
     setError('');
 
-    // Use a unique ID each render to avoid mermaid's internal caching issues
-    const id = `mermaid-${++renderCounter}`;
-    idRef.current = id;
-
-    mermaid.initialize({ startOnLoad: false, theme, securityLevel: 'strict' });
-
-    mermaid
-      .render(id, code.trim())
-      .then(({ svg: rendered }) => {
-        if (!cancelled) setSvg(rendered);
+    Promise.all([renderMermaid(source, theme), theme === 'dark' ? renderMermaid(source, 'default') : ''])
+      .then(([screen, print]) => {
+        if (cancelled) return;
+        setSvg(screen);
+        setPrintSvg(print);
       })
       .catch((err: unknown) => {
         if (!cancelled) setError(String(err instanceof Error ? err.message : err).split('\n')[0]);
-      })
-      .finally(() => {
-        // Mermaid can leave scratch/error elements in the DOM
-        document.getElementById(id)?.remove();
-        document.getElementById(`d${id}`)?.remove();
       });
 
     return () => {
@@ -68,7 +87,15 @@ function MermaidDiagram({ code }: { code: string }) {
     </div>
   );
   if (!svg) return null;
-  return <div className="mermaid-diagram" dangerouslySetInnerHTML={{ __html: svg }} />;
+  return (
+    <>
+      <div
+        className={`mermaid-diagram${printSvg ? ' mermaid-diagram--screen' : ''}`}
+        dangerouslySetInnerHTML={{ __html: svg }}
+      />
+      {printSvg && <div className="mermaid-diagram mermaid-diagram--print" dangerouslySetInnerHTML={{ __html: printSvg }} />}
+    </>
+  );
 }
 
 const LANGUAGES = [

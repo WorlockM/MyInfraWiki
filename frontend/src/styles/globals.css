@@ -1925,99 +1925,138 @@ html, body, #root {
   }
 }
 
+/* ─── Print / PDF ───────────────────────────────────────────────────────────── */
+/* The PDF button opens the browser's print dialog ("Save as PDF"), which gives
+   a real PDF with selectable text. Ctrl+P / Cmd+P gives the same result. */
+@page {
+  margin: 15mm;
+}
+
+/* Mermaid diagrams rendered in the light theme for printing (dark mode only) */
+.mermaid-diagram--print {
+  display: none;
+}
+
 @media print {
-  /* Hide everything except the page content */
+  /* Always print in the light theme */
+  :root,
+  [data-theme="dark"] {
+    --color-bg: #ffffff;
+    --color-bg-secondary: #f7f7f8;
+    --color-bg-hover: #f0f0f1;
+    --color-bg-active: #e8e8ea;
+    --color-text: #1a1a1a;
+    --color-text-secondary: #4b5563;
+    --color-text-muted: #6b7280;
+    --color-border: #d1d5db;
+    --color-primary: #2563eb;
+    --color-primary-light: #eff6ff;
+    --color-code-bg: #f3f4f6;
+  }
+
+  html,
+  body,
+  #root {
+    height: auto !important;
+    background: #fff !important;
+  }
+
+  /* Hide the app chrome */
   .sidebar,
-  .mobile-header,
   .sidebar-overlay,
+  .mobile-header,
   .editor-toolbar,
   .editor-meta,
+  .conflict-banner,
   .page-updated-at,
   .backlinks-section,
-  .word-count {
+  .toaster,
+  .code-block-header,
+  .code-copy-btn,
+  .mermaid-diagram--screen {
     display: none !important;
   }
 
-  /* Full width, no chrome */
-  body {
-    background: #fff !important;
-    color: #000 !important;
-  }
-
-  .app-layout,
+  /* On screen the app is a fixed-height viewport with a scrolling content
+     area; for print everything must flow, or only the first screenful of
+     the page ends up on paper */
+  .app-container,
   .main-content,
-  .editor-container {
+  .editor-container,
+  .editor-content-area {
     display: block !important;
-    width: 100% !important;
     height: auto !important;
+    min-height: 0 !important;
     overflow: visible !important;
-    padding: 0 !important;
-    margin: 0 !important;
-    border: none !important;
-    box-shadow: none !important;
   }
 
   .editor-header {
-    padding: 0 0 12px 0 !important;
-    border-bottom: 1px solid #ccc !important;
-    margin-bottom: 16px !important;
-    box-shadow: none !important;
+    padding: 0 0 8px 0 !important;
+    margin-bottom: 16px;
+    border-bottom: 1px solid #d1d5db;
   }
 
   .editor-title-view {
-    font-size: 24pt !important;
-    color: #000 !important;
+    font-size: 22pt !important;
   }
 
   .editor-content-area {
     padding: 0 !important;
   }
 
+  .tiptap-editor,
   .tiptap-editor .ProseMirror {
-    padding: 0 !important;
-    max-width: 100% !important;
-    color: #000 !important;
+    max-width: none !important;
+    min-height: 0 !important;
+    font-size: 11pt;
   }
 
-  /* Keep code blocks readable */
-  .code-block-wrapper pre {
-    border: 1px solid #ccc !important;
-    background: #f5f5f5 !important;
-    color: #000 !important;
-    page-break-inside: avoid;
+  /* Keep backgrounds that carry meaning; browsers drop them by default */
+  .code-block-wrapper,
+  .tiptap-editor .ProseMirror pre,
+  .tiptap-editor .ProseMirror code,
+  .callout,
+  mark,
+  th {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
 
-  .code-block-header {
-    background: #eee !important;
-    color: #000 !important;
+  /* Wrap long code lines instead of cutting them off at the page edge.
+     Line numbers would no longer line up with wrapped lines, so drop them. */
+  .tiptap-editor .ProseMirror pre {
+    overflow: visible !important;
   }
 
-  .code-copy-btn {
+  .tiptap-editor .ProseMirror pre code {
+    white-space: pre-wrap !important;
+    overflow-wrap: anywhere;
+    flex-shrink: 1 !important;
+  }
+
+  .code-line-numbers {
     display: none !important;
   }
 
-  /* Avoid breaking headings from their content */
+  .tableWrapper {
+    overflow: visible !important;
+  }
+
+  .mermaid-diagram--print {
+    display: block !important;
+  }
+
+  /* Page breaks */
   h1, h2, h3, h4, h5, h6 {
-    page-break-after: avoid;
-    color: #000 !important;
+    break-after: avoid;
   }
 
-  /* Callouts */
-  .callout {
-    border: 1px solid #ccc !important;
-    background: #f9f9f9 !important;
-    color: #000 !important;
-    page-break-inside: avoid;
-  }
-
-  /* Tables */
-  table {
-    border-collapse: collapse !important;
-  }
-
-  td, th {
-    border: 1px solid #ccc !important;
-    color: #000 !important;
+  .code-block-wrapper,
+  .callout,
+  .mermaid-diagram,
+  img,
+  tr {
+    break-inside: avoid;
   }
 }
 

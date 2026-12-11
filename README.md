@@ -28,6 +28,9 @@
 - **Backlinks** – see which pages link to the current page
 - **Trash** – deleted pages (with their sub-pages) go to the trash first, with an Undo right after deleting; restore them from the trash button in the sidebar, or they are permanently deleted after 30 days
 - **Mermaid diagrams** – render flowcharts, sequence diagrams, pie charts and more inside code blocks
+- **PDF export** – print-ready layout (always light, long code lines wrapped); choose *Save as PDF* in the print dialog for a PDF with selectable text
+- **Drafts** – unsaved edits are kept in the browser, so a crashed or closed tab doesn't lose your work
+- **Backups** – one-click consistent backup of the database and all uploads, restorable as-is
 
 ## Screenshots
 
@@ -74,6 +77,14 @@ docker compose up -d
 
 MyInfraWiki is now available at [http://localhost:3000](http://localhost:3000).
 
+Images are published for `linux/amd64` and `linux/arm64` (e.g. Raspberry Pi 4/5).
+
+| Tag      | Contents                                     |
+|----------|----------------------------------------------|
+| `latest` | The most recent release                      |
+| `YYYY.N` | A specific release, e.g. `2026.7.1`          |
+| `dev`    | The current development build, for testing   |
+
 ---
 
 ### With Docker Run
@@ -97,6 +108,8 @@ MyInfraWiki has **no built-in authentication** — anyone who can reach the port
 - a VPN or overlay network such as WireGuard or Tailscale,
 - or at minimum a firewall rule restricting access to trusted hosts.
 
+The wiki refuses to be embedded in a frame on another site (`X-Frame-Options` / CSP `frame-ancestors`), so a hostile page can't overlay it and trick you into clicking buttons. To embed it on purpose — for example in a Home Assistant dashboard — set `FRAME_ANCESTORS` to the origin(s) allowed to frame it.
+
 State-changing API requests that the browser marks as cross-site (`Sec-Fetch-Site`) are rejected, so another website cannot make your browser modify the wiki — also relevant when an auth proxy keeps you logged in with a cookie. Scripts and `curl` (which send no such header) are unaffected.
 
 Uploaded files are served with `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff`, so they download instead of executing in the browser. The app itself runs as the unprivileged `node` user: the entrypoint starts as root only to make `/data` writable for that user (including volumes created by older versions), then drops privileges. A liveness endpoint is available at `GET /api/health`.
@@ -113,8 +126,9 @@ All variables are optional. The defaults work out of the box with the example co
 |-----------------|-------------------|------------------------------------------|
 | `PORT`          | `3000`            | Port the server listens on               |
 | `DATABASE_PATH` | `/data/wiki.db`   | Path to the SQLite database file         |
-| `UPLOADS_PATH`  | `/data/uploads`   | Directory for uploaded images            |
+| `UPLOADS_PATH`  | `/data/uploads`   | Directory for uploaded images and attachments |
 | `NODE_ENV`      | `production`      | Environment (`production` / `development`) |
+| `FRAME_ANCESTORS` | *(empty)*       | Origins allowed to embed the wiki in a frame, space-separated, e.g. `https://ha.example.com`. Empty: framing is not allowed |
 
 ---
 
@@ -122,51 +136,42 @@ All variables are optional. The defaults work out of the box with the example co
 
 All data is stored in the Docker volume `wiki-data`, mounted at `/data` inside the container:
 
-| Path             | Contents                        |
-|------------------|---------------------------------|
-| `/data/wiki.db`  | Database with all pages         |
-| `/data/uploads/` | Uploaded images                 |
+| Path             | Contents                              |
+|------------------|---------------------------------------|
+| `/data/wiki.db`  | Database with all pages and history   |
+| `/data/uploads/` | Uploaded images and attachments       |
 
-**Create a backup (container does not need to be stopped):**
+> **Don't back up by copying `wiki.db` while the wiki is running.** The database runs in WAL mode: recent changes live in `wiki.db-wal` until SQLite merges them into `wiki.db`, so a copy of `wiki.db` alone can be days behind — or even empty.
 
-```bash
-# Database
-docker run --rm \
-  -v wiki-data:/data \
-  -v $(pwd):/backup \
-  alpine cp /data/wiki.db /backup/wiki.db
+### Create a backup
 
-# Uploads
-docker run --rm \
-  -v wiki-data:/data \
-  -v $(pwd):/backup \
-  alpine cp -r /data/uploads /backup/uploads
-```
-
-**Automated Markdown export:**
-
-Besides the volume-level backup above, the wiki can export itself as a zip of Markdown files (including all uploads) via `GET /api/export` — a human-readable backup that needs no MyInfraWiki install to open. Schedule it with cron for a nightly export, for example:
+The wiki makes a consistent snapshot of itself while it keeps running: `GET /api/backup` returns a zip with `wiki.db` and `uploads/`. Download it from the browser at `http://<host>:3000/api/backup`, or schedule it with cron:
 
 ```bash
-# /etc/cron.d/myinfrawiki-export — nightly at 03:30, keep 14 days
-30 3 * * * backup curl -sf -o /backups/myinfrawiki-$(date +\%F).zip http://localhost:3000/api/export && find /backups -name 'myinfrawiki-*.zip' -mtime +14 -delete
+# /etc/cron.d/myinfrawiki-backup — nightly at 03:30, keep 14 days
+30 3 * * * backup curl -sf -o /backups/myinfrawiki-$(date +\%F).zip http://localhost:3000/api/backup && find /backups -name 'myinfrawiki-*.zip' -mtime +14 -delete
 ```
 
-**Restore:**
+Store backups outside the Docker host, so they survive a disk failure.
+
+### Restore a backup
+
+Stop the wiki first, then replace the contents of the volume with the backup. The old `wiki.db-wal` and `wiki.db-shm` files must go: SQLite would otherwise apply them to the restored database.
 
 ```bash
-docker run --rm \
-  -v wiki-data:/data \
-  -v $(pwd):/backup \
-  alpine cp /backup/wiki.db /data/wiki.db
+docker compose stop myinfrawiki
 
 docker run --rm \
   -v wiki-data:/data \
   -v $(pwd):/backup \
-  alpine cp -r /backup/uploads /data/uploads
+  alpine sh -c 'rm -rf /data/wiki.db /data/wiki.db-wal /data/wiki.db-shm /data/uploads && unzip -q /backup/myinfrawiki-2026-12-11.zip -d /data'
 
-docker compose restart myinfrawiki
+docker compose start myinfrawiki
 ```
+
+### Markdown export
+
+Besides backups, the wiki can export itself as a zip of Markdown files (including all uploads) via the download button in the sidebar or `GET /api/export` — human-readable without a MyInfraWiki install. An export is not a backup: it can't be restored, and page history and the trash are not included.
 
 ---
 
@@ -178,4 +183,23 @@ docker compose restart myinfrawiki
 | Backend   | Node.js 24, Express, TypeScript    |
 | Database  | SQLite (via `better-sqlite3`)      |
 | Bundler   | Vite                               |
-| Container | Docker (multi-stage build)         |
+| Container | Docker (multi-stage build, amd64 + arm64) |
+
+---
+
+## Development
+
+```bash
+# Backend API on port 3001 (restarts on changes)
+cd backend && npm install && npm run dev
+
+# Frontend on port 3000, proxying /api to the backend
+cd frontend && npm install && npm run dev
+
+# Backend API tests and type checks
+cd backend && npm test && npm run typecheck
+```
+
+GitHub Actions runs the type checks, the backend tests and a frontend build on every push and pull request (`ci.yml`). Dependabot opens weekly pull requests for npm packages, GitHub Actions and the Docker base image. Pushing a tag builds and publishes the image (`docker.yml`): `dev` for test builds, `YYYY.N` for releases (which also become `latest`).
+
+Database schema changes are numbered migrations in `backend/src/db.ts`, tracked with SQLite's `PRAGMA user_version`; existing databases are upgraded automatically on startup.

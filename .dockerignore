@@ -1,0 +1,14 @@
+# Keep the build context small and never copy local installs or data into
+# the image (COPY backend/ ./ would otherwise overwrite node_modules)
+.git
+.github
+**/node_modules
+**/dist
+*.db
+*.db-shm
+*.db-wal
+uploads/
+docs/
+.env
+.DS_Store
+.claude/

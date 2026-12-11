@@ -1,0 +1,41 @@
+# Weekly update pull requests. Each one runs the CI workflow (typecheck, API
+# tests, frontend build) and the Docker build, so it can be merged from the
+# GitHub UI without a local Node setup. Minor and patch updates are grouped
+# into one pull request per directory; major updates come one by one, as
+# they may need code changes.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /backend
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      backend-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      # The TipTap packages must stay on the same version (majors included);
+      # listed first, as a package goes into the first group that matches
+      tiptap:
+        patterns: ["@tiptap/*"]
+      frontend-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly

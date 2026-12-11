@@ -1,5 +1,10 @@
+# The build stages run on the build machine's own platform, also when building
+# for another one (arm64 via QEMU): their output is platform-independent.
+# better-sqlite3 ships prebuilt binaries for every platform (glibc and musl,
+# x64 and arm64) and picks the right one at runtime, so nothing is compiled.
+
 # Stage 1: Build frontend
-FROM node:24-alpine AS frontend-build
+FROM --platform=$BUILDPLATFORM node:24-alpine AS frontend-build
 WORKDIR /app/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
@@ -10,15 +15,15 @@ ENV VITE_APP_VERSION=$APP_VERSION
 ENV VITE_APP_COMMIT=$APP_COMMIT
 RUN npm run build
 
-# Stage 2: Build backend
-FROM node:24-alpine AS backend-build
+# Stage 2: Build backend, then strip dev dependencies
+FROM --platform=$BUILDPLATFORM node:24-alpine AS backend-build
 WORKDIR /app/backend
-# Build tools needed for better-sqlite3 native compilation
-RUN apk add --no-cache python3 make g++
 COPY backend/package.json backend/package-lock.json ./
-RUN npm ci
+# --ignore-scripts: better-sqlite3's install script would compile from source,
+# which the bundled prebuilt binaries make unnecessary
+RUN npm ci --ignore-scripts
 COPY backend/ ./
-RUN npm run build
+RUN npm run build && npm prune --omit=dev --ignore-scripts
 
 # Stage 3: Production
 FROM node:24-alpine
@@ -28,18 +33,11 @@ WORKDIR /app
 # /data ownership on volumes created by older (root-running) images
 RUN apk add --no-cache su-exec
 
-# Install build tools, install production deps, then remove tools — all in one
-# layer so intermediate files don't bloat the final image. `npm ci` installs
-# exactly the versions in the lockfile, so every build of a commit is the same.
-COPY backend/package.json backend/package-lock.json ./
-RUN apk add --no-cache python3 make g++ \
-  && npm ci --omit=dev \
-  && apk del python3 make g++
-
-# Copy backend build output
+COPY --from=backend-build /app/backend/package.json ./
+COPY --from=backend-build /app/backend/node_modules ./node_modules
 COPY --from=backend-build /app/backend/dist ./dist
 
-# Copy frontend build output (served by backend in production)
+# Frontend build output (served by the backend)
 COPY --from=frontend-build /app/frontend/dist ./frontend/dist
 
 # Create data directories, owned by the unprivileged node user

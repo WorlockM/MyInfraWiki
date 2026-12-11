@@ -1,7 +1,7 @@
 name: Update lockfiles
 
-# Regenerates backend/ and frontend/ package-lock.json from package.json and
-# commits them to the branch the workflow runs on. Runs automatically when a
+# Brings backend/ and frontend/ package-lock.json in line with package.json
+# and commits them to the branch the workflow runs on. Runs automatically when a
 # package.json changes on main (there is no local Node setup), or manually
 # from the Actions tab.
 on:
@@ -33,10 +33,14 @@ jobs:
         with:
           node-version: 24
 
-      - name: Regenerate lockfiles
+      # Updates the lockfiles to match package.json while keeping every other
+      # resolved version as it is: only what changed in package.json moves.
+      # (Regenerating from scratch would silently upgrade all transitive
+      # dependencies; routine updates come from Dependabot instead.)
+      - name: Update lockfiles
         run: |
           for dir in backend frontend; do
-            (cd "$dir" && rm -f package-lock.json && npm install --package-lock-only --ignore-scripts --no-audit --no-fund)
+            (cd "$dir" && npm install --package-lock-only --ignore-scripts --no-audit --no-fund)
           done
 
       - name: Commit lockfiles
